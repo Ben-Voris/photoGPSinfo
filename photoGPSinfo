@@ -1,0 +1,237 @@
+#!/bin/bash
+#
+# photoGPSinfo — print capture date, decimal GPS coordinates and description
+# (or title) for the photos currently selected in macOS Photos, without
+# exporting them.
+#
+# Output (tab separated, one line per photo, always four columns):
+#   filename    yyyy-mm-dd hh:mm    lat,lon    text
+#
+# The text column is the photo's Description if it has one, otherwise its
+# Title. Photos' "AI-generated caption" is not available: the Photos
+# AppleScript dictionary has no property for it (osxphotos reads it from the
+# library database instead).
+#
+# Every column always has a value so tools reading the output (cut, awk, a
+# spreadsheet import) see the same columns on every line. A missing location
+# or text shows a single ASCII hyphen-minus "-" (U+002D), not an en dash or
+# em dash. Tabs and line breaks inside the text are replaced with spaces so
+# each photo stays on one line.
+#
+# WHY NOT THE ONE-LINER?
+#   The obvious command
+#
+#     osascript -e 'tell application "Photos" to get location of item 1 of (get selection)'
+#
+#   works only when the photo was selected in the main Library view. When
+#   the photo is selected inside an album, Photos returns a reference of the
+#   form
+#
+#     media item id "<ID>" of album id "<ALBUM-ID>"
+#
+#   and then fails to resolve its own reference (error -1728, "Can't get
+#   media item id ... of album id ..."). This is a Photos scripting bug.
+#   Even asking that reference for its own `id` fails the same way.
+#
+#   The workaround: the error message itself contains the photo's ID as the
+#   first quoted string. We catch the error, pull the ID out of the message,
+#   and look the photo up directly with `media item id <ID>`, which resolves
+#   against the whole library and works no matter where it was selected.
+#
+# ROUNDING
+#   Photos reports coordinates to about 12 decimal places of a degree, which
+#   is finer than a millionth of an inch on the ground. Most of those digits
+#   are noise, for two reasons:
+#
+#   - A phone GPS is only accurate to about 15 feet under open sky, and often
+#     30-50 feet under trees or in canyons.
+#
+#   - The camera doesn't record decimal degrees. It records whole degrees
+#     plus minutes to 4 decimal places (e.g. 39 deg 16.5407 min), and the last
+#     place is worth about half a foot. Converting minutes to degrees means
+#     dividing by 60, which produces repeating decimals like 39.275678333333.
+#     The trailing 3s carry no information.
+#
+#   Output is rounded to 4 decimal places of a degree by default (about
+#   +/-18 feet), which roughly matches what the GPS can deliver. Rounding is
+#   done in awk after the AppleScript runs.
+
+VERSION="1.0.0"
+DECIMALS=4
+PROG=$(basename "$0")
+
+usage() {
+	cat <<EOF
+$PROG $VERSION
+
+Print the capture date, decimal GPS coordinates and description (or title)
+of the photos currently selected in the macOS Photos app.
+
+This reads the info straight from the Photos library, so there is no need to
+export the photos and run exiftool on them.
+
+Usage:
+	$PROG                  report on the selected photos
+	$PROG -d N             round coordinates to N decimal places (default 4)
+	$PROG --decimals N     same as -d N
+	$PROG --help           show this help
+	$PROG --version        show the version
+
+Output is one tab-separated line per photo, always four columns:
+	filename    yyyy-mm-dd hh:mm    latitude,longitude    text
+
+The text column is the Description if there is one, otherwise the Title.
+The AI-generated caption is not available through AppleScript.
+
+A missing location or text shows "-" (a plain ASCII hyphen-minus, not an
+en dash or em dash). Tabs and line breaks in the text become spaces.
+
+Latitude and longitude are signed decimal degrees (south and west are
+negative), ready to paste into Google Maps. The time is the capture time as
+Photos displays it.
+
+Coordinates are rounded to 4 decimal places by default. At about 40 degrees
+latitude, each place is worth roughly:
+	4 places  +/- 18 ft   (default; about what a phone GPS can deliver)
+	5 places  +/- 2 ft
+	6 places  +/- 2 in
+
+Select the photos in Photos first. Selecting inside an album works.
+The first run asks permission for Terminal to control Photos.
+EOF
+}
+
+# The AppleScript lives in a function because macOS's bash 3.2 can misparse
+# a heredoc placed directly inside \$( ... ) when it contains apostrophes.
+run_applescript() {
+	osascript <<'APPLESCRIPT'
+tell application "Photos"
+	set sel to (get selection)
+	if (count of sel) is 0 then return "NO_SELECTION"
+	set out to ""
+	repeat with p in sel
+		-- See the header comment: album references fail, so recover the ID
+		-- from the error message and look the photo up directly.
+		try
+			set pid to id of p
+		on error errMsg
+			set AppleScript's text item delimiters to "\""
+			set pid to text item 2 of errMsg
+			set AppleScript's text item delimiters to ""
+		end try
+		set m to media item id pid
+		set iso to ((date of m) as «class isot» as string)
+		set stamp to (text 1 thru 10 of iso) & " " & (text 12 thru 16 of iso)
+		set {lat, lon} to location of m
+		if lat is missing value or lon is missing value then
+			set loc to "-"
+		else
+			set loc to (lat as string) & "," & (lon as string)
+		end if
+		-- Description and Title (AppleScript "name") go out as two raw
+		-- fields; the awk step below picks one and fills in "-" if both are
+		-- blank. Tabs and line breaks would break the one-line-per-photo
+		-- format, so flatten them here.
+		set desc to my flatten(description of m)
+		set ttl to my flatten(name of m)
+		set out to out & filename of m & tab & stamp & tab & loc & tab & desc & tab & ttl & linefeed
+	end repeat
+	return out
+end tell
+
+on flatten(x)
+	if x is missing value then return ""
+	set AppleScript's text item delimiters to {tab, return, linefeed}
+	set parts to text items of x
+	set AppleScript's text item delimiters to " "
+	set x to parts as text
+	set AppleScript's text item delimiters to ""
+	return x
+end flatten
+APPLESCRIPT
+}
+
+while [ $# -gt 0 ]; do
+	case "$1" in
+	-h | --help)
+		usage
+		exit 0
+		;;
+	-V | --version)
+		echo "$PROG $VERSION"
+		exit 0
+		;;
+	-d | --decimals)
+		if [ $# -lt 2 ]; then
+			echo "$PROG: $1 needs a number of decimal places." >&2
+			exit 2
+		fi
+		DECIMALS=$2
+		shift 2
+		;;
+	--decimals=*)
+		DECIMALS=${1#--decimals=}
+		shift
+		;;
+	*)
+		echo "$PROG: unknown option: $1" >&2
+		echo "Try '$PROG --help'." >&2
+		exit 2
+		;;
+	esac
+done
+
+case "$DECIMALS" in
+'' | *[!0-9]*)
+	echo "$PROG: decimal places must be a whole number 0-12, got '$DECIMALS'." >&2
+	exit 2
+	;;
+esac
+if [ "$DECIMALS" -gt 12 ]; then
+	echo "$PROG: decimal places must be a whole number 0-12, got '$DECIMALS'." >&2
+	exit 2
+fi
+
+result=$(run_applescript)
+status=$?
+
+if [ $status -ne 0 ]; then
+	echo "$PROG: could not read from Photos (osascript exit $status)." >&2
+	echo "Check that Terminal is allowed to control Photos in System Settings > Privacy & Security > Automation." >&2
+	exit 1
+fi
+
+if [ "$result" = "NO_SELECTION" ]; then
+	echo "$PROG: no photo is selected in Photos." >&2
+	echo "Open Photos, select one or more photos, and run $PROG again." >&2
+	exit 1
+fi
+
+# Field 3 is lat,lon (or "-"); fields 4 and 5 are the raw Description and
+# Title. Round the coordinates, then print the first of Description and
+# Title that has any text, or "-" if neither does. A field that is only
+# whitespace or a lone dash (-, en dash, em dash) counts as blank, so a
+# placeholder dash someone typed in Photos isn't mistaken for real text.
+# So does "Looking for captions…", which Photos itself stores as the
+# description of a photo that has none.
+printf '%s\n' "$result" | awk -F '\t' -v OFS='\t' -v d="$DECIMALS" '
+	function blank(x) {
+		gsub(/^[ \t]+|[ \t]+$/, "", x)
+		return x == "" || x == "-" || x == "\342\200\223" || x == "\342\200\224" ||
+			x == "Looking for captions\342\200\246" || x == "Looking for captions..."
+	}
+	function trim(x) {
+		gsub(/^[ \t]+|[ \t]+$/, "", x)
+		return x
+	}
+	{
+		if ($3 ~ /,/) {
+			split($3, ll, ",")
+			fmt = "%." d "f,%." d "f"
+			$3 = sprintf(fmt, ll[1], ll[2])
+		}
+		if (!blank($4))      text = trim($4)
+		else if (!blank($5)) text = trim($5)
+		else                 text = "-"
+		print $1, $2, $3, text
+	}'
