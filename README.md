@@ -1,6 +1,6 @@
 # photoGPSinfo
 
-Version 1.1.0
+Version 1.1.1
 
 A small bash script that prints the capture date, decimal GPS coordinates and
 description (or title) of the photos currently selected in the macOS Photos
@@ -31,7 +31,9 @@ IMG_1236.HEIC	2026-09-14 11:02	-	-
 ```
 
 - Latitude and longitude are signed decimal degrees (south and west are
-  negative), ready to paste into Google Maps.
+  negative), ready to paste into Google Maps. They always use `.` as the
+  decimal point, even on a Mac set to a region that writes decimals with a
+  comma, so `lat,lon` stays unambiguous.
 - The text column is the photo's Description if it has one, otherwise its
   Title, otherwise Photos' AI-generated caption marked `[AI]` (see below).
 - A missing location or text shows `-`, so every line has the same columns
@@ -48,7 +50,10 @@ Options:
 - `--help` shows what the script does and its version.
 - `--version` prints the version.
 
-If nothing is selected, the script says so and exits with status 1.
+If nothing is selected, the script says so and exits with status 1. If
+Photos can't be read, it prints Photos' error message and exits with status
+1; when the cause is a missing Automation permission (error -1743), it also
+says where to grant it.
 
 ## Empty values
 
@@ -101,6 +106,12 @@ Photos library's analysis database:
   leaves out a photo, or returns no `ai_caption` text), the script prints
   everything osxphotos wrote to stderr, suggests `--no-osxphotos`, and exits
   with status 3 without printing any photo lines.
+- osxphotos doesn't ask Photos which library is open. It reads the library
+  Photos last recorded as its default, and reports it on the first line of
+  its output (`Using last opened Photos library: …`). That should match the
+  open library, but if a selected photo is missing from osxphotos's results,
+  the error includes a hint that the libraries might differ. This hasn't
+  been tested with more than one library.
 
 The first run asks permission for Terminal to control Photos. If that was
 denied, re-enable it in System Settings > Privacy & Security > Automation.

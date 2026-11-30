@@ -56,14 +56,14 @@
 #   +/-18 feet), which roughly matches what the GPS can deliver. Rounding is
 #   done in awk after the AppleScript runs.
 
-VERSION="1.1.0"
+VERSION="1.1.1"
 DECIMALS=4
 USE_OSXPHOTOS=1
 PROG=$(basename "$0")
 
 usage() {
 	cat <<EOF
-$PROG $VERSION
+${PROG} ${VERSION}
 
 Print the capture date, decimal GPS coordinates and description (or title)
 of the photos currently selected in the macOS Photos app.
@@ -72,12 +72,12 @@ This reads the info straight from the Photos library, so there is no need to
 export the photos and run exiftool on them.
 
 Usage:
-	$PROG                  report on the selected photos
-	$PROG -d N             round coordinates to N decimal places (default 4)
-	$PROG --decimals N     same as -d N
-	$PROG --no-osxphotos   don't look up AI captions with osxphotos
-	$PROG --help           show this help
-	$PROG --version        show the version
+	${PROG}                  report on the selected photos
+	${PROG} -d N             round coordinates to N decimal places (default 4)
+	${PROG} --decimals N     same as -d N
+	${PROG} --no-osxphotos   don't look up AI captions with osxphotos
+	${PROG} --help           show this help
+	${PROG} --version        show the version
 
 Output is one tab-separated line per photo, always four columns:
 	filename    yyyy-mm-dd hh:mm    latitude,longitude    text
@@ -90,7 +90,7 @@ otherwise Photos' AI-generated caption marked "[AI] ", for example
 The AI caption isn't available through AppleScript, so it comes from
 osxphotos (one call for all photos without text, a few seconds). If
 osxphotos isn't installed or isn't on PATH, no caption is shown and no
-message is printed. If osxphotos runs but fails, $PROG prints its error
+message is printed. If osxphotos runs but fails, ${PROG} prints its error
 output and exits with status 3; --no-osxphotos skips it.
 
 A missing location or text shows "-" (a plain ASCII hyphen-minus, not an
@@ -136,7 +136,7 @@ tell application "Photos"
 		if lat is missing value or lon is missing value then
 			set loc to "-"
 		else
-			set loc to (lat as string) & "," & (lon as string)
+			set loc to my numtext(lat) & "," & my numtext(lon)
 		end if
 		-- Description and Title (AppleScript "name") go out as two raw
 		-- fields; the awk step below picks one and fills in "-" if both are
@@ -150,6 +150,18 @@ tell application "Photos"
 	end repeat
 	return out
 end tell
+
+-- A real converted to text uses the Mac's region settings, so in regions
+-- that write decimals with a comma, 39.2756 becomes "39,2756". The output
+-- always uses ".", which keeps "lat,lon" unambiguous and pasteable.
+on numtext(n)
+	set AppleScript's text item delimiters to ","
+	set parts to text items of (n as text)
+	set AppleScript's text item delimiters to "."
+	set n to parts as text
+	set AppleScript's text item delimiters to ""
+	return n
+end numtext
 
 on flatten(x)
 	if x is missing value then return ""
@@ -170,12 +182,12 @@ while [ $# -gt 0 ]; do
 		exit 0
 		;;
 	-V | --version)
-		echo "$PROG $VERSION"
+		echo "${PROG} ${VERSION}"
 		exit 0
 		;;
 	-d | --decimals)
 		if [ $# -lt 2 ]; then
-			echo "$PROG: $1 needs a number of decimal places." >&2
+			echo "${PROG}: $1 needs a number of decimal places." >&2
 			exit 2
 		fi
 		DECIMALS=$2
@@ -190,36 +202,47 @@ while [ $# -gt 0 ]; do
 		shift
 		;;
 	*)
-		echo "$PROG: unknown option: $1" >&2
-		echo "Try '$PROG --help'." >&2
+		echo "${PROG}: unknown option: $1" >&2
+		echo "Try '${PROG} --help'." >&2
 		exit 2
 		;;
 	esac
 done
 
-case "$DECIMALS" in
+case "${DECIMALS}" in
 '' | *[!0-9]*)
-	echo "$PROG: decimal places must be a whole number 0-12, got '$DECIMALS'." >&2
+	echo "${PROG}: decimal places must be a whole number 0-12, got '${DECIMALS}'." >&2
 	exit 2
 	;;
 esac
-if [ "$DECIMALS" -gt 12 ]; then
-	echo "$PROG: decimal places must be a whole number 0-12, got '$DECIMALS'." >&2
+if [ "${DECIMALS}" -gt 12 ]; then
+	echo "${PROG}: decimal places must be a whole number 0-12, got '${DECIMALS}'." >&2
 	exit 2
 fi
 
-result=$(run_applescript)
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/${PROG}.XXXXXX") || exit 1
+trap 'rm -rf "${tmp}"' EXIT
+
+result=$(run_applescript 2>"${tmp}/osascript.err")
 status=$?
 
-if [ $status -ne 0 ]; then
-	echo "$PROG: could not read from Photos (osascript exit $status)." >&2
-	echo "Check that Terminal is allowed to control Photos in System Settings > Privacy & Security > Automation." >&2
+# Error -1743 means Terminal (or whatever runs the script) isn't allowed to
+# control Photos. Any other error is passed through as Photos reported it.
+if [ ${status} -ne 0 ]; then
+	if grep -q -- '-1743' "${tmp}/osascript.err"; then
+		echo "${PROG}: not allowed to control Photos." >&2
+		cat "${tmp}/osascript.err" >&2
+		echo "Allow it in System Settings > Privacy & Security > Automation." >&2
+	else
+		echo "${PROG}: osascript error (exit status ${status}):" >&2
+		cat "${tmp}/osascript.err" >&2
+	fi
 	exit 1
 fi
 
-if [ "$result" = "NO_SELECTION" ]; then
-	echo "$PROG: no photo is selected in Photos." >&2
-	echo "Open Photos, select one or more photos, and run $PROG again." >&2
+if [ "${result}" = "NO_SELECTION" ]; then
+	echo "${PROG}: no photo is selected in Photos." >&2
+	echo "Open Photos, select one or more photos, and run ${PROG} again." >&2
 	exit 1
 fi
 
@@ -262,62 +285,70 @@ need=
 if ! command -v osxphotos >/dev/null 2>&1; then
 	USE_OSXPHOTOS=0
 fi
-if [ "$USE_OSXPHOTOS" -eq 1 ]; then
+if [ "${USE_OSXPHOTOS}" -eq 1 ]; then
 	# One "UUID<tab>filename" line per photo that needs a caption.
-	need=$(printf '%s\n' "$result" | awk -F '\t' "$AWK_FUNCS"'
+	need=$(printf '%s\n' "${result}" | awk -F '\t' "${AWK_FUNCS}"'
 		blank($4) && blank($5) { split($6, id, "/"); print id[1] "\t" $1 }')
 fi
-if [ -n "$need" ]; then
-	tmp=$(mktemp -d "${TMPDIR:-/tmp}/$PROG.XXXXXX") || exit 1
-	trap 'rm -rf "$tmp"' EXIT
-	CAPTIONS=$tmp/captions.tsv
-	: >"$CAPTIONS"
+if [ -n "${need}" ]; then
+	CAPTIONS=${tmp}/captions.tsv
+	: >"${CAPTIONS}"
 
+	# osxphotos_fail MESSAGE [HINT]
 	osxphotos_fail() {
-		echo "$PROG: $1" >&2
-		if [ -s "$tmp/stderr" ]; then
+		echo "${PROG}: $1" >&2
+		if [ -s "${tmp}/stderr" ]; then
 			echo "--- osxphotos error output ---" >&2
-			cat "$tmp/stderr" >&2
+			cat "${tmp}/stderr" >&2
 			echo "--- end of osxphotos error output ---" >&2
 		fi
-		echo "Consider running $PROG with --no-osxphotos to skip AI captions." >&2
+		if [ -n "$2" ]; then
+			echo "Hint: $2" >&2
+		fi
+		echo "Consider running ${PROG} with --no-osxphotos to skip AI captions." >&2
 		exit 3
 	}
 
 	args=()
 	while IFS=$'\t' read -r uuid _; do
-		args+=(--uuid "$uuid")
-	done <<<"$need"
-	osxphotos query "${args[@]}" --json >"$tmp/stdout" 2>"$tmp/stderr"
+		args+=(--uuid "${uuid}")
+	done <<<"${need}"
+	osxphotos query "${args[@]}" --json >"${tmp}/stdout" 2>"${tmp}/stderr"
 	status=$?
-	if [ $status -ne 0 ]; then
-		osxphotos_fail "osxphotos failed (exit status $status) while looking up AI captions."
+	if [ ${status} -ne 0 ]; then
+		osxphotos_fail "osxphotos failed (exit status ${status}) while looking up AI captions."
 	fi
 
 	# osxphotos may return results in any order, so match them by uuid.
 	i=0
-	while uuid=$(plutil -extract "$i.uuid" raw -o - "$tmp/stdout" 2>/dev/null); do
-		if ! caption=$(plutil -extract "$i.ai_caption" raw -o - "$tmp/stdout" 2>/dev/null); then
-			osxphotos_fail "osxphotos returned no ai_caption text for the photo with uuid $uuid."
+	while uuid=$(plutil -extract "${i}.uuid" raw -o - "${tmp}/stdout" 2>/dev/null); do
+		if ! caption=$(plutil -extract "${i}.ai_caption" raw -o - "${tmp}/stdout" 2>/dev/null); then
+			osxphotos_fail "osxphotos returned no ai_caption text for the photo with uuid ${uuid}."
 		fi
-		printf '%s\t%s\n' "$uuid" "$(printf '%s' "$caption" | tr '\t\r\n' '   ')" >>"$CAPTIONS"
+		printf '%s\t%s\n' "${uuid}" "$(printf '%s' "${caption}" | tr '\t\r\n' '   ')" >>"${CAPTIONS}"
 		i=$((i + 1))
 	done
-	if [ $i -eq 0 ]; then
+	if [ ${i} -eq 0 ]; then
 		osxphotos_fail "osxphotos ran but its output was not the list of photos expected."
 	fi
+	# A selected photo missing from osxphotos's results can mean osxphotos
+	# read a different library from the one open in Photos: osxphotos reads
+	# the library Photos last recorded as its default, not the open one.
+	# UNTESTED: this hint was written before the author had a second
+	# library to switch to, so the mismatch has never been seen.
 	while IFS=$'\t' read -r uuid name; do
-		if ! grep -q "^$uuid	" "$CAPTIONS"; then
-			osxphotos_fail "osxphotos returned no result for $name (uuid $uuid)."
+		if ! grep -q "^${uuid}	" "${CAPTIONS}"; then
+			osxphotos_fail "osxphotos returned no result for ${name} (uuid ${uuid})." \
+				"osxphotos might be reading a different library from the one open in Photos; check the \"Using ... library\" line above."
 		fi
-	done <<<"$need"
+	done <<<"${need}"
 fi
 
 # Round the coordinates, then print the first of Description, Title and AI
 # caption (marked "[AI] ") that has any text, or "-" if none does. The
 # captions file is read first into cap[uuid]; FILENAME tells the two inputs
 # apart because the captions file may be empty.
-printf '%s\n' "$result" | awk -F '\t' -v OFS='\t' -v d="$DECIMALS" -v capfile="$CAPTIONS" "$AWK_FUNCS"'
+printf '%s\n' "${result}" | awk -F '\t' -v OFS='\t' -v d="${DECIMALS}" -v capfile="${CAPTIONS}" "${AWK_FUNCS}"'
 	FILENAME == capfile { cap[$1] = $2; next }
 	{
 		if ($3 ~ /,/) {
@@ -331,4 +362,4 @@ printf '%s\n' "$result" | awk -F '\t' -v OFS='\t' -v d="$DECIMALS" -v capfile="$
 		else if (!blank(cap[id[1]]))   text = "[AI] " trim(cap[id[1]])
 		else                           text = "-"
 		print $1, $2, $3, text
-	}' "$CAPTIONS" -
+	}' "${CAPTIONS}" -
