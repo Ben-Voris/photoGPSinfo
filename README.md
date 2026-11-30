@@ -1,15 +1,17 @@
 # photoGPSinfo
 
-Version 1.0.0
+Version 1.1.0
 
 A small bash script that prints the capture date, decimal GPS coordinates and
 description (or title) of the photos currently selected in the macOS Photos
 app.
 
 It reads the info straight from the Photos library, so there is no need to
-export the photos and run `exiftool` on them. `osxphotos inspect` gives the same
-information but the coordinates are not in decimal degrees and so must be
-converted before being used elsewhere.
+export the photos and run `exiftool` on them.
+[osxphotos](https://github.com/RhetTbull/osxphotos)' `osxphotos inspect` gives
+the same information but the coordinates are not in decimal degrees and so
+must be converted before being used elsewhere. If osxphotos is installed, the
+script uses it for one thing: Photos' AI-generated caption (see below).
 
 ## Usage
 
@@ -31,7 +33,7 @@ IMG_1236.HEIC	2026-09-14 11:02	-	-
 - Latitude and longitude are signed decimal degrees (south and west are
   negative), ready to paste into Google Maps.
 - The text column is the photo's Description if it has one, otherwise its
-  Title.
+  Title, otherwise Photos' AI-generated caption marked `[AI]` (see below).
 - A missing location or text shows `-`, so every line has the same columns
   for tools such as `cut` or `awk`. Tabs and line breaks inside the text
   become spaces, keeping one line per photo.
@@ -42,6 +44,7 @@ Options:
 
 - `-d N` or `--decimals N` rounds coordinates to N decimal places (0–12,
   default 4).
+- `--no-osxphotos` skips the AI caption lookup (see below).
 - `--help` shows what the script does and its version.
 - `--version` prints the version.
 
@@ -57,7 +60,9 @@ photoGPSinfo | awk -F '\t' '$3 == "-"'
 ```
 
 A Description or Title that contains only whitespace or a lone dash (hyphen,
-en dash, or em dash) is treated as empty.
+en dash, or em dash) is treated as empty. So is a Description of
+"Looking for captions…", which Photos itself stores for a photo that has no
+description.
 
 `osxphotos inspect` shows its own placeholder for empty fields, such as
 `Title: –`. When pasted from osxphotos output, that character came through as
@@ -70,13 +75,32 @@ The text column shows the first of these that has any text:
 
 1. Description
 2. Title
+3. AI-generated caption, marked `[AI]`, for example
+   `[AI] a close up of a bird sitting on a log near grass`
 
-Photos also shows an "AI-generated caption" (osxphotos reports it too), but
-the script can't use it. The Photos AppleScript dictionary has no property
-for it; the only caption-related entry is the Description field itself
-(`sdef /System/Applications/Photos.app | grep -i caption` shows just its
-`iptcCaption` key). osxphotos gets the AI caption by reading the Photos
-library database directly.
+Photos' AI-generated caption isn't available through AppleScript. The Photos
+AppleScript dictionary has no property for it; the only caption-related entry
+is the Description field itself:
+
+```shell
+sdef /System/Applications/Photos.app | grep -i caption
+```
+
+shows just its `iptcCaption` key. So the script gets it from
+[osxphotos](https://github.com/RhetTbull/osxphotos), which reads it from the
+Photos library's analysis database:
+
+- osxphotos runs only when at least one selected photo has no Description or
+  Title, and then only once for all of them. Each run loads the whole
+  library, which takes a few seconds.
+- If osxphotos isn't installed, or isn't on the `PATH` the script runs with
+  (Shortcuts and `cron` use a minimal `PATH`), the script prints no caption
+  and no message, the same as `--no-osxphotos`.
+- A photo that Photos hasn't captioned yet shows `-`.
+- If osxphotos runs but doesn't behave as expected (it exits with an error,
+  leaves out a photo, or returns no `ai_caption` text), the script prints
+  everything osxphotos wrote to stderr, suggests `--no-osxphotos`, and exits
+  with status 3 without printing any photo lines.
 
 The first run asks permission for Terminal to control Photos. If that was
 denied, re-enable it in System Settings > Privacy & Security > Automation.
@@ -132,3 +156,7 @@ cp ~/photoGPSinfo/photoGPSinfo ~/bin/
 That's the whole deploy step. `~/bin` needs to be on your `PATH`, and the script
 needs to be executable (`chmod +x ~/photoGPSinfo/photoGPSinfo` once; `cp` keeps
 the mode).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
